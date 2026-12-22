@@ -120,6 +120,9 @@ struct SettingsView: View {
                 Toggle(isOn: $model.config.magnify) {
                     settingLabel("悬停放大与摆动", detail: "鼠标靠近图标时放大，并带动晾衣绳。")
                 }
+                Picker("开启动画", selection: $model.config.openAnimation) {
+                    ForEach(AnimationEffect.allCases, id: \.self) { effect in Text(effect.label).tag(effect) }
+                }.pickerStyle(.segmented)
                 Toggle(isOn: $model.config.autoHide) {
                     settingLabel("自动隐藏", detail: "靠近所选屏幕边缘时显示晾衣绳。")
                 }
