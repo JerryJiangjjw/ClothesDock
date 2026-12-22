@@ -800,14 +800,14 @@ enum AgyHookInstaller {
                     if isinstance(prev_cmd, str) and prev_cmd.strip() and "agy-status.py" not in prev_cmd:
                         proc = subprocess.run(prev_cmd, input=raw, shell=True, text=True, capture_output=True, timeout=3)
                         if proc.returncode == 0 and proc.stdout.strip():
-                            sys.stdout.write(proc.stdout.splitlines()[0].strip() + "\n")
+                            print(proc.stdout.splitlines()[0].strip(), flush=True)
                             return
                 except Exception:
                     pass
 
             folder = os.path.basename((cwd or "").rstrip("/")) or "agy"
             badge = "⚠ " if state in ("waiting", "error") else ("● " if state == "running" else "")
-            sys.stdout.write(f"{badge}agy · {title or folder}\n")
+            print(f"{badge}agy · {title or folder}", flush=True)
 
         def handle_hook(payload):
             event_name = payload.get("hookEventName") or ""
@@ -1730,14 +1730,9 @@ enum AgentSessionMerger {
                 detail = parts[1].trimmingCharacters(in: .whitespaces)
             }
         }
-        guard let tool, !tool.isEmpty else { return }
-        if tool == "run_command", age >= 1.2, let pid = session.pid, !hasToolSubprocess(pid, session.updatedAt) {
-            session.state = .waiting
-            session.summary = (detail?.isEmpty == false) ? "等待确认执行：\(detail!)" : "等待你确认执行命令"
-        } else if ["write_file", "edit_file", "read_file"].contains(tool), age >= 1.5 {
-            session.state = .waiting
-            session.summary = (detail?.isEmpty == false) ? "等待确认文件权限：\(detail!)" : "等待你确认文件权限"
-        }
+        guard tool == "run_command", age >= 1.2, let pid = session.pid, !hasToolSubprocess(pid, session.updatedAt) else { return }
+        session.state = .waiting
+        session.summary = (detail?.isEmpty == false) ? "等待确认执行：\(detail!)" : "等待你确认执行命令"
     }
 
     static func shouldPrecede(_ lhs: AgentSession, _ rhs: AgentSession) -> Bool {
