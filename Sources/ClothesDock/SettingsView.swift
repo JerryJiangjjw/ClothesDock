@@ -1,46 +1,267 @@
 import SwiftUI
 import ServiceManagement
 
+private enum SettingsSection: String, CaseIterable, Identifiable {
+    case appearance, behavior, systemDock, about
+    var id: Self { self }
+    var title: String {
+        switch self { case .appearance: return "外观"; case .behavior: return "行为"; case .systemDock: return "系统 Dock"; case .about: return "关于" }
+    }
+    var symbol: String {
+        switch self { case .appearance: return "paintpalette"; case .behavior: return "cursorarrow.motionlines"; case .systemDock: return "dock.rectangle"; case .about: return "info.circle" }
+    }
+    var subtitle: String {
+        switch self {
+        case .appearance: return "调整位置、图标和晾衣绳。"
+        case .behavior: return "让晾晾配合你的使用习惯。"
+        case .systemDock: return "管理系统 Dock 的隐藏与恢复。"
+        case .about: return "把熟悉的应用挂起来。"
+        }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var model: DockModel
     @ObservedObject var systemDock: SystemDock
     @ViewState private var login = SMAppService.mainApp.status == .enabled
+    @ViewState private var selection: SettingsSection? = .appearance
+    private var section: SettingsSection { selection ?? .appearance }
+    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版" }
+    private var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—" }
+
     var body: some View {
+        NavigationSplitView {
+            sidebar
+                .navigationSplitViewColumnWidth(min: 190, ideal: 205, max: 240)
+        } detail: {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(section.title).font(.title2.weight(.semibold))
+                    Text(section.subtitle).font(.subheadline).foregroundStyle(.secondary)
+                }.padding(.horizontal, 24).padding(.top, 22).padding(.bottom, 8)
+                detail
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Color(nsColor: .windowBackgroundColor))
+        }
+        .navigationSplitViewStyle(.balanced)
+        .navigationTitle("晾晾 · 设置")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                SettingsActionButton(title: "添加应用 / 文件夹", symbol: "plus", prominent: true, action: choose)
+                    .help("将应用或文件夹固定到晾衣绳")
+            }
+        }
+        .frame(minWidth: 740, minHeight: 550)
+        .alert("晾晾", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
+            Button("好") { model.error = nil }
+        } message: { Text(model.error ?? "") }
+    }
+
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                Image(systemName: "hanger").font(.system(size: 23, weight: .medium))
+                    .foregroundStyle(Color.accentColor).frame(width: 48, height: 48)
+                    .modifier(SettingsNavigationGlass())
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("晾晾").font(.title3.weight(.semibold))
+                    Text("ClothesDock").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 16).padding(.top, 18).padding(.bottom, 18)
+            List(SettingsSection.allCases, selection: $selection) { item in
+                Label(item.title, systemImage: item.symbol).tag(item)
+                    .padding(.vertical, 4)
+            }.listStyle(.sidebar)
+            VStack(alignment: .leading, spacing: 7) {
+                Text("显示 / 隐藏晾衣绳").font(.caption).foregroundStyle(.secondary)
+                Text("⌃ ⌥ D").font(.system(.callout, design: .monospaced).weight(.medium))
+                    .padding(.horizontal, 14).padding(.vertical, 7)
+                    .modifier(SettingsNavigationGlass())
+                    .accessibilityLabel("Control Option D")
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+        }
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch section {
+        case .appearance: appearance
+        case .behavior: behavior
+        case .systemDock: systemSettings
+        case .about: about
+        }
+    }
+
+    private var appearance: some View {
         Form {
-            Section("晾晾 · ClothesDock") {
-                Text("把熟悉的应用挂起来。").foregroundStyle(.secondary)
-                Text("版本 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版")（构建 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")）").font(.caption).foregroundStyle(.secondary)
-                Picker("位置", selection: $model.config.edge) { Text("底部").tag(Edge.bottom); Text("顶部").tag(Edge.top); Text("左侧").tag(Edge.left); Text("右侧").tag(Edge.right) }
-                HStack { Text("图标大小"); Slider(value: $model.config.iconSize, in: 32...80); Text("\(Int(model.config.iconSize)) px").monospacedDigit() }
-                HStack { Text("离屏幕边缘"); Slider(value: $model.config.offset, in: 0...80); Text("\(Int(model.config.offset)) px") }
+            Section("位置与尺寸") {
+                Picker("屏幕位置", selection: $model.config.edge) {
+                    Text("顶部").tag(Edge.top); Text("底部").tag(Edge.bottom)
+                    Text("左侧").tag(Edge.left); Text("右侧").tag(Edge.right)
+                }.pickerStyle(.segmented)
+                SettingsSlider(title: "图标大小", value: $model.config.iconSize, range: 32...80, step: 1, unit: "px")
+                SettingsSlider(title: "边缘距离", value: $model.config.offset, range: 0...80, step: 1, unit: "px")
+                Text("顶部位置会避开菜单栏。").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("晾衣绳") {
                 Picker("绳子颜色", selection: $model.config.ropeColor) {
                     ForEach(RopeColor.allCases, id: \.self) { color in Text(color.label).tag(color) }
                 }.pickerStyle(.segmented)
-                HStack { Text("绳子粗细"); Slider(value: $model.config.ropeWidth, in: 0.5...6, step: 0.1); Text(String(format: "%.1f px", model.config.ropeWidth)).monospacedDigit() }
-                Toggle("悬停放大与晾衣绳摆动", isOn: $model.config.magnify)
-                Toggle("自动隐藏（靠近屏幕边缘显示）", isOn: $model.config.autoHide)
-                if model.config.autoHide {
-                    HStack { Text("显示触发距离"); Slider(value: $model.config.revealDistance, in: 1...80, step: 1); Text("\(Int(model.config.revealDistance)) px").monospacedDigit() }
-                    Text("鼠标距当前屏幕边缘小于此距离才显示；显示后移入应用区可保持展开。").font(.caption).foregroundStyle(.secondary)
+                SettingsSlider(title: "绳子粗细", value: $model.config.ropeWidth, range: 0.5...6, step: 0.1, unit: "px", fractionDigits: 1)
+            }
+        }.formStyle(.grouped)
+    }
+
+    private var behavior: some View {
+        Form {
+            Section("交互") {
+                Toggle(isOn: $model.config.magnify) {
+                    settingLabel("悬停放大与摆动", detail: "鼠标靠近图标时放大，并带动晾衣绳。")
                 }
+                Toggle(isOn: $model.config.autoHide) {
+                    settingLabel("自动隐藏", detail: "靠近所选屏幕边缘时显示晾衣绳。")
+                }
+                if model.config.autoHide {
+                    SettingsSlider(title: "显示触发距离", value: $model.config.revealDistance, range: 1...80, step: 1, unit: "px")
+                    Text("鼠标进入此距离才显示；移入应用区后保持展开。").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section("显示与启动") {
                 Toggle("在所有显示器显示", isOn: $model.config.allDisplays)
                 Toggle("显示最近退出的应用", isOn: $model.config.showRecent)
-                Toggle("登录时启动", isOn: $login).onChange(of: login) { _, value in model.login(value) }
-                Text("⌃⌥D 显示 / 隐藏晾衣绳。").font(.caption).foregroundStyle(.secondary)
+                Toggle("登录时启动", isOn: $login).onChange(of: login) { _, value in
+                    model.login(value)
+                    login = SMAppService.mainApp.status == .enabled
+                }
             }
-            Section("系统 Dock") {
-                if let error = systemDock.recoveryError { Text(error).foregroundStyle(.red) }
-                Toggle("替代模式：隐藏普通桌面的系统 Dock", isOn: Binding(get: { systemDock.hidden }, set: { enable in
-                    if enable { do { try systemDock.enable() } catch { model.error = error.localizedDescription } } else { systemDock.restore() }
-                }))
-                Text("此模式延迟普通桌面中的 Dock 弹出；App Exposé、Mission Control 等系统界面仍可能显示原 Dock。退出晾晾或异常退出后恢复原设置。").font(.caption).foregroundStyle(.secondary)
-                HStack { Button("重新导入系统 Dock") { model.importDock() }; Button("添加应用 / 文件夹…") { choose() } }
+        }.formStyle(.grouped).toggleStyle(.switch)
+    }
+
+    private var replacementMode: Binding<Bool> {
+        Binding(get: { systemDock.hidden }, set: { enable in
+            if enable { do { try systemDock.enable() } catch { model.error = error.localizedDescription } }
+            else { systemDock.restore() }
+        })
+    }
+    private var systemSettings: some View {
+        Form {
+            Section("替代模式") {
+                Toggle("隐藏系统 Dock", isOn: replacementMode).toggleStyle(.switch)
+                Label(systemDock.hidden ? "替代模式已开启" : "系统 Dock 正常显示", systemImage: systemDock.hidden ? "checkmark.circle.fill" : "dock.rectangle")
+                    .foregroundStyle(systemDock.hidden ? Color.green : Color.secondary)
+                Text("仅延迟普通桌面的 Dock 弹出。App Exposé 和 Mission Control 仍可能显示系统 Dock；退出晾晾或异常退出后会恢复原设置。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let error = systemDock.recoveryError {
+                    Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red)
+                        .textSelection(.enabled)
+                }
+                SettingsActionButton(title: "恢复系统 Dock", symbol: "arrow.counterclockwise") { systemDock.restore() }
+                    .disabled(!systemDock.hidden && systemDock.recoveryError == nil)
             }
-        }.formStyle(.grouped).frame(width: 540, height: 640)
-        .alert("晾晾", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button("好") { model.error = nil } } message: { Text(model.error ?? "") }
+            Section("应用与文件夹") {
+                LabeledContent("已固定项目", value: "\(model.config.items.count) 项")
+                SettingsActionButton(title: "重新导入系统 Dock", symbol: "square.and.arrow.down") { model.importDock() }
+                Text("重新导入会用系统 Dock 的列表替换当前固定项目。").font(.caption).foregroundStyle(.secondary)
+            }
+        }.formStyle(.grouped)
+    }
+
+    private var about: some View {
+        Form {
+            Section {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 16) {
+                        appIcon.frame(width: 64, height: 64)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("晾晾 · ClothesDock").font(.title3.weight(.semibold))
+                            Text("版本 \(version) · 构建 \(build)").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    Text("采用晾衣绳设计的原生 macOS Dock 应用。将应用与文件夹挂在屏幕边缘，让桌面保持轻盈。")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.padding(.vertical, 8)
+            }
+            Section("快捷键") {
+                LabeledContent("显示 / 隐藏晾衣绳", value: "⌃⌥D")
+                Text("快捷键被其他应用占用时，也可使用菜单栏衣架。").font(.caption).foregroundStyle(.secondary)
+            }
+            Section("项目") {
+                Link(destination: URL(string: "https://github.com/JerryJiangjjw/ClothesDock")!) {
+                    Label("GitHub 项目主页", systemImage: "arrow.up.right.square")
+                }
+            }
+        }.formStyle(.grouped)
+    }
+
+    @ViewBuilder private var appIcon: some View {
+        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"), let image = NSImage(contentsOf: url) {
+            Image(nsImage: image).resizable().interpolation(.high)
+        } else {
+            Image(systemName: "hanger").resizable().scaledToFit().padding(12).foregroundStyle(Color.accentColor)
+        }
+    }
+    private func settingLabel(_ title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+        }
     }
     private func choose() {
         let panel = NSOpenPanel(); panel.canChooseFiles = true; panel.canChooseDirectories = true; panel.allowsMultipleSelection = true
+        panel.prompt = "添加"; panel.message = "选择要挂到晾衣绳上的应用或文件夹。"
         if panel.runModal() == .OK { model.pin(panel.urls) }
+    }
+}
+
+private struct SettingsSlider: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let unit: String
+    var fractionDigits = 0
+    var body: some View {
+        LabeledContent(title) {
+            HStack(spacing: 12) {
+                Slider(value: $value, in: range, step: step).frame(minWidth: 110, idealWidth: 180, maxWidth: 240)
+                    .accessibilityLabel(title)
+                Text("\(value.formatted(.number.precision(.fractionLength(fractionDigits)))) \(unit)")
+                    .monospacedDigit().foregroundStyle(.secondary).frame(width: 58, alignment: .trailing)
+            }
+        }
+    }
+}
+
+/// Native Liquid Glass is confined to navigation and actions, above the content.
+private struct SettingsNavigationGlass: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14))
+        } else {
+            content.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        }
+    }
+}
+private struct SettingsActionButton: View {
+    let title: String
+    let symbol: String
+    var prominent = false
+    let action: () -> Void
+    @ViewBuilder var body: some View {
+        if #available(macOS 26.0, *) {
+            if prominent {
+                Button(action: action) { Label(title, systemImage: symbol) }.buttonStyle(.glassProminent)
+            } else {
+                Button(action: action) { Label(title, systemImage: symbol) }.buttonStyle(.glass)
+            }
+        } else {
+            if prominent {
+                Button(action: action) { Label(title, systemImage: symbol) }.buttonStyle(.borderedProminent)
+            } else {
+                Button(action: action) { Label(title, systemImage: symbol) }.buttonStyle(.bordered)
+            }
+        }
     }
 }

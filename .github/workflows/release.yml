@@ -45,6 +45,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
       BUILD_NUMBER: ${{ github.run_number }}
       EXPECTED_ARCH: ${{ matrix.arch }}
     steps:
@@ -52,6 +53,7 @@ jobs:
       - name: Show toolchain
         run: |
           swift --version
+          xcodebuild -version
           xcode-select -p
           uname -m
       - name: Test
