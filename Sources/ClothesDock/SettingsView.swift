@@ -2,18 +2,19 @@ import SwiftUI
 import ServiceManagement
 
 private enum SettingsSection: String, CaseIterable, Identifiable {
-    case appearance, behavior, systemDock, about
+    case appearance, behavior, agent, systemDock, about
     var id: Self { self }
     var title: String {
-        switch self { case .appearance: return "外观"; case .behavior: return "行为"; case .systemDock: return "系统 Dock"; case .about: return "关于" }
+        switch self { case .appearance: return "外观"; case .behavior: return "行为"; case .agent: return "Agent"; case .systemDock: return "系统 Dock"; case .about: return "关于" }
     }
     var symbol: String {
-        switch self { case .appearance: return "paintpalette"; case .behavior: return "cursorarrow.motionlines"; case .systemDock: return "dock.rectangle"; case .about: return "info.circle" }
+        switch self { case .appearance: return "paintpalette"; case .behavior: return "cursorarrow.motionlines"; case .agent: return "sparkles"; case .systemDock: return "dock.rectangle"; case .about: return "info.circle" }
     }
     var subtitle: String {
         switch self {
         case .appearance: return "调整位置、图标和晾衣绳。"
         case .behavior: return "让晾晾配合你的使用习惯。"
+        case .agent: return "实时查看本机运行中的 Agent 状态。"
         case .systemDock: return "管理系统 Dock 的隐藏与恢复。"
         case .about: return "把熟悉的应用挂起来。"
         }
@@ -23,6 +24,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     @ObservedObject var model: DockModel
     @ObservedObject var systemDock: SystemDock
+    @ObservedObject var agentMonitor: AgentMonitor
     @ViewState private var login = SMAppService.mainApp.status == .enabled
     @ViewState private var selection: SettingsSection? = .appearance
     private var section: SettingsSection { selection ?? .appearance }
@@ -89,6 +91,7 @@ struct SettingsView: View {
         switch section {
         case .appearance: appearance
         case .behavior: behavior
+        case .agent: agentSettings
         case .systemDock: systemSettings
         case .about: about
         }
@@ -123,6 +126,14 @@ struct SettingsView: View {
                 Picker("开启动画", selection: $model.config.openAnimation) {
                     ForEach(AnimationEffect.allCases, id: \.self) { effect in Text(effect.label).tag(effect) }
                 }.pickerStyle(.segmented)
+                Toggle(isOn: $model.config.quitDropAnimation) {
+                    settingLabel("退出时图标脱落动效", detail: "未固定到晾衣绳的应用退出后，图标从木夹脱落到屏幕底部反弹一下后消失。")
+                }
+                .onChange(of: model.config.quitDropAnimation) { _, enabled in
+                    if enabled && model.config.showRecent {
+                        model.config.showRecent = false
+                    }
+                }
                 Toggle(isOn: $model.config.autoHide) {
                     settingLabel("自动隐藏", detail: "靠近所选屏幕边缘时显示晾衣绳。")
                 }
@@ -133,13 +144,83 @@ struct SettingsView: View {
             }
             Section("显示与启动") {
                 Toggle("在所有显示器显示", isOn: $model.config.allDisplays)
-                Toggle("显示最近退出的应用", isOn: $model.config.showRecent)
+                Toggle(isOn: $model.config.showRecent) {
+                    settingLabel("显示最近退出的应用", detail: "关闭后，未固定的应用退出即从晾衣绳消失。")
+                }
                 Toggle("登录时启动", isOn: $login).onChange(of: login) { _, value in
                     model.login(value)
                     login = SMAppService.mainApp.status == .enabled
                 }
             }
         }.formStyle(.grouped).toggleStyle(.switch)
+    }
+
+    private var agentSettings: some View {
+        Form {
+            Section("独立 Agent 吊牌") {
+                Toggle(isOn: $model.config.showAgentStatus) {
+                    settingLabel("显示本地 Agent 状态吊牌", detail: "在晾衣绳上挂一个独立吊牌，实时展示本机运行中的 Agent 状态。")
+                }
+                if model.config.showAgentStatus {
+                    Toggle(isOn: $model.config.autoPopupOnWaiting) {
+                        settingLabel("需要批准或选择时自动弹出", detail: "当本地 Agent 等待你确认权限或回答选择时，自动展开吊牌并弹出提醒。")
+                    }
+                    Toggle(isOn: $model.config.hideAgentTagWhenIdle) {
+                        settingLabel("无活跃 Agent 时隐藏吊牌", detail: "本机没有运行中的会话时自动收起吊牌，不占晾衣绳位置。")
+                    }
+                }
+            }
+            Section("已支持的本地 Agent") {
+                ForEach(agentMonitor.providers, id: \.id) { provider in
+                    let installed = agentMonitor.isInstalled(provider.id)
+                    let active = agentMonitor.sessionCount(for: provider.id)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            Label(provider.displayName, systemImage: provider.symbol)
+                                .font(.body.weight(.medium))
+                            Text(installed ? "已接入" : "未接入")
+                                .font(.caption2.weight(.medium))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background((installed ? Color.green : Color.secondary).opacity(0.15), in: Capsule())
+                                .foregroundStyle(installed ? Color.green : Color.secondary)
+                            if active > 0 {
+                                Text("\(active) 个会话")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            if installed {
+                                SettingsActionButton(title: "移除", symbol: "trash") {
+                                    do { try agentMonitor.uninstallProvider(provider.id) }
+                                    catch { model.error = "移除 \(provider.displayName) 失败：\(error.localizedDescription)" }
+                                }
+                            } else {
+                                SettingsActionButton(title: "一键接入", symbol: "link", prominent: true) {
+                                    do { try agentMonitor.installProvider(provider.id) }
+                                    catch { model.error = "接入 \(provider.displayName) 失败：\(error.localizedDescription)" }
+                                }
+                            }
+                        }
+                        Text(provider.integrationSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+            Section("通用状态协议") {
+                LabeledContent("当前检测到会话", value: "\(agentMonitor.sessions.count) 个")
+                SettingsActionButton(title: "打开状态目录", symbol: "folder") {
+                    agentMonitor.openStatusDirectory()
+                }
+                Text("任何自定义本地 Agent 只要向该目录原子写入 JSON（id、agent、name、state、summary、cwd、pid、updatedAt），都会自动出现在吊牌中。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .formStyle(.grouped).toggleStyle(.switch)
+        .onAppear { agentMonitor.refreshProviderStatuses() }
     }
 
     private var replacementMode: Binding<Bool> {

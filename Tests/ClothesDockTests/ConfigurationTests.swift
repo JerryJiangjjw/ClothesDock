@@ -31,4 +31,15 @@ struct ConfigurationTests {
         try Data("invalid".utf8).write(to: store.url)
         #expect(store.load() == nil)
     }
+
+    @Test func testLaunchServicesTALTerminationDetection() {
+        #expect(LaunchServicesAppState.isTerminatedByTAL(info: [:]) == false)
+        #expect(LaunchServicesAppState.isTerminatedByTAL(info: ["LSIsProxiedForTAL": 0]) == false)
+        // Apps like WeChat without visible windows may report WouldBeTerminatedByTAL=1 while still genuinely running.
+        #expect(LaunchServicesAppState.isTerminatedByTAL(info: ["LSApplicationWouldBeTerminatedByTALKey": 1]) == false)
+        // Apps logically quit into macOS Transparent App Lifecycle cache (e.g. Calendar, Preview) set these keys.
+        #expect(LaunchServicesAppState.isTerminatedByTAL(info: ["LSIsProxiedForTAL": 1]) == true)
+        #expect(LaunchServicesAppState.isTerminatedByTAL(info: ["LSApplicationWasTerminatedByTALKey": true]) == true)
+        #expect(LaunchServicesAppState.isTerminatedByTAL(pid: ProcessInfo.processInfo.processIdentifier) == false)
+    }
 }

@@ -1,37 +1,133 @@
 import AppKit
 import Combine
+import Darwin
 import ServiceManagement
 
+enum LaunchServicesAppState {
+    private typealias ASNCreateFn = @convention(c) (CFAllocator?, pid_t) -> Unmanaged<CFTypeRef>?
+    private typealias CopyInfoFn = @convention(c) (Int32, CFTypeRef, CFArray?) -> Unmanaged<CFDictionary>?
+
+    private static let symbols: (createASN: ASNCreateFn, copyInfo: CopyInfoFn)? = {
+        guard let handle = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY),
+              let pCreate = dlsym(handle, "_LSASNCreateWithPid"),
+              let pCopy = dlsym(handle, "_LSCopyApplicationInformation") else {
+            return nil
+        }
+        return (
+            unsafeBitCast(pCreate, to: ASNCreateFn.self),
+            unsafeBitCast(pCopy, to: CopyInfoFn.self)
+        )
+    }()
+
+    private static let queryKeys: CFArray = [
+        "LSIsProxiedForTAL" as CFString,
+        "LSApplicationWasTerminatedByTALKey" as CFString
+    ] as CFArray
+
+    /// Detects apps (such as Calendar, Preview, TextEdit, Reminders, Contacts) that macOS Transparent App
+    /// Lifecycle (Automatic Termination) has logically quit and hidden from the system Dock while keeping
+    /// their warm Unix process alive in memory for fast relaunch.
+    static func isTerminatedByTAL(pid: pid_t) -> Bool {
+        guard pid > 0, let symbols,
+              let asn = symbols.createASN(kCFAllocatorDefault, pid)?.takeRetainedValue(),
+              let rawInfo = symbols.copyInfo(-2, asn, queryKeys)?.takeRetainedValue() as? [String: Any] else {
+            return false
+        }
+        return isTerminatedByTAL(info: rawInfo)
+    }
+
+    static func isTerminatedByTAL(info: [String: Any]) -> Bool {
+        let proxied = (info["LSIsProxiedForTAL"] as? Bool) ?? ((info["LSIsProxiedForTAL"] as? NSNumber)?.boolValue ?? false)
+        let wasTerminated = (info["LSApplicationWasTerminatedByTALKey"] as? Bool) ?? ((info["LSApplicationWasTerminatedByTALKey"] as? NSNumber)?.boolValue ?? false)
+        return proxied || wasTerminated
+    }
+}
+
 @MainActor final class DockModel: ObservableObject {
-    @Published var config: Configuration { didSet { persist() } }
+    @Published var config: Configuration {
+        didSet {
+            agentMonitor.setEnabled(config.showAgentStatus)
+            persist()
+        }
+    }
     @Published var running: [NSRunningApplication] = []
     @Published var recent: [PinnedItem] = []
     @Published var error: String?
+    @Published var agentPopoverOpen = false
     let systemDock = SystemDock()
+    let agentMonitor = AgentMonitor()
     let store = ConfigurationStore()
     private var icons: [String: NSImage] = [:]
     var settingsAction: () -> Void = {}
+    var onUnpinnedQuit: (PinnedItem, NSImage) -> Void = { _, _ in }
     private var observers: [NSObjectProtocol] = []
+    private var talPollTimer: Timer?
     init() {
         config = store.load() ?? Configuration(items: ConfigurationStore.importDock())
+        agentMonitor.setEnabled(config.showAgentStatus)
         persist()
         refresh()
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification, NSWorkspace.didActivateApplicationNotification, NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.refresh() } })
         }
+        // TAL transitions do not emit NSWorkspace.didTerminateApplicationNotification because the cached Unix PID stays alive.
+        talPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh(onlyPublishChanges: true) }
+        }
+    }
+    deinit {
+        talPollTimer?.invalidate()
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in observers {
+            center.removeObserver(observer)
+        }
+    }
+    var showsAgentTag: Bool {
+        config.showAgentStatus && (!config.hideAgentTagWhenIdle || !agentMonitor.sessions.isEmpty)
     }
     private func persist() { do { try store.save(config) } catch { self.error = "保存设置失败：\(error.localizedDescription)" } }
-    func refresh() {
-        let next = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
-        for previous in running where !next.contains(where: { $0.bundleURL == previous.bundleURL }) {
-            if let url = previous.bundleURL { recent.removeAll { $0.path == url.path }; recent.insert(PinnedItem(path: url.path), at: 0) }
+    func refresh(onlyPublishChanges: Bool = false) {
+        let selfPid = ProcessInfo.processInfo.processIdentifier
+        let next = NSWorkspace.shared.runningApplications.filter { app in
+            app.activationPolicy == .regular &&
+            !app.isTerminated &&
+            app.processIdentifier != selfPid &&
+            !LaunchServicesAppState.isTerminatedByTAL(pid: app.processIdentifier)
         }
-        recent = Array(recent.prefix(5)); running = next
+        if onlyPublishChanges && next.map(\.processIdentifier) == running.map(\.processIdentifier) {
+            return
+        }
+        var dropping: [(PinnedItem, NSImage)] = []
+        if !running.isEmpty {
+            for previous in running where !next.contains(where: { $0.bundleURL?.standardizedFileURL == previous.bundleURL?.standardizedFileURL }) {
+                if let url = previous.bundleURL {
+                    let item = PinnedItem(path: url.standardizedFileURL.path)
+                    recent.removeAll { $0.path == item.path }
+                    recent.insert(item, at: 0)
+                    let isPinned = config.items.contains(where: { $0.path == item.path })
+                    if !isPinned && !config.showRecent {
+                        dropping.append((item, icon(item)))
+                    }
+                }
+            }
+        }
+        recent = Array(recent.prefix(5))
+        for (item, image) in dropping {
+            onUnpinnedQuit(item, image)
+        }
+        running = next
     }
     var items: [PinnedItem] {
         var items = config.items.filter { !$0.isTrash }
-        for app in running { if let url = app.bundleURL, !items.contains(where: { $0.path == url.path }) { items.append(PinnedItem(path: url.path)) } }
+        for app in running {
+            if let url = app.bundleURL {
+                let normalized = url.standardizedFileURL.path
+                if !items.contains(where: { $0.path == normalized }) {
+                    items.append(PinnedItem(path: normalized))
+                }
+            }
+        }
         return items + [.trash]
     }
     func icon(_ item: PinnedItem) -> NSImage {

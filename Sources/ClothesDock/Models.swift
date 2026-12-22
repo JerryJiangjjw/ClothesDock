@@ -24,12 +24,16 @@ struct Configuration: Codable, Equatable {
     var autoHide = false
     var allDisplays = true
     var magnify = true
-    var showRecent = true
+    var showRecent = false
     var offset: Double = 8
     var ropeWidth: Double = 1.8
     var ropeColor: RopeColor = .gray
     var revealDistance: Double = 12
     var openAnimation: AnimationEffect = .none
+    var quitDropAnimation = true
+    var showAgentStatus = false
+    var hideAgentTagWhenIdle = false
+    var autoPopupOnWaiting = true
     mutating func pin(_ url: URL) {
         let item = PinnedItem(path: url.standardizedFileURL.path)
         if !items.contains(item) { items.append(item) }
@@ -45,7 +49,8 @@ extension Configuration {
     enum CodingKeys: String, CodingKey {
         case items, iconSize, edge, autoHide, allDisplays, magnify, showRecent, offset
         case ropeWidth, ropeColor, revealDistance
-        case openAnimation
+        case openAnimation, quitDropAnimation
+        case showAgentStatus, hideAgentTagWhenIdle, autoPopupOnWaiting
     }
     init(from decoder: Decoder) throws {
         self.init()
@@ -56,12 +61,21 @@ extension Configuration {
         autoHide = try values.decodeIfPresent(Bool.self, forKey: .autoHide) ?? autoHide
         allDisplays = try values.decodeIfPresent(Bool.self, forKey: .allDisplays) ?? allDisplays
         magnify = try values.decodeIfPresent(Bool.self, forKey: .magnify) ?? magnify
-        showRecent = try values.decodeIfPresent(Bool.self, forKey: .showRecent) ?? showRecent
+        if values.contains(.quitDropAnimation) {
+            showRecent = try values.decodeIfPresent(Bool.self, forKey: .showRecent) ?? showRecent
+            quitDropAnimation = try values.decodeIfPresent(Bool.self, forKey: .quitDropAnimation) ?? quitDropAnimation
+        } else {
+            showRecent = false
+            quitDropAnimation = true
+        }
         offset = try values.decodeIfPresent(Double.self, forKey: .offset) ?? offset
         ropeWidth = min(6, max(0.5, try values.decodeIfPresent(Double.self, forKey: .ropeWidth) ?? ropeWidth))
         ropeColor = try values.decodeIfPresent(RopeColor.self, forKey: .ropeColor) ?? ropeColor
         revealDistance = min(80, max(1, try values.decodeIfPresent(Double.self, forKey: .revealDistance) ?? revealDistance))
         openAnimation = try values.decodeIfPresent(AnimationEffect.self, forKey: .openAnimation) ?? openAnimation
+        showAgentStatus = try values.decodeIfPresent(Bool.self, forKey: .showAgentStatus) ?? showAgentStatus
+        hideAgentTagWhenIdle = try values.decodeIfPresent(Bool.self, forKey: .hideAgentTagWhenIdle) ?? hideAgentTagWhenIdle
+        autoPopupOnWaiting = try values.decodeIfPresent(Bool.self, forKey: .autoPopupOnWaiting) ?? autoPopupOnWaiting
     }
 }
 final class ConfigurationStore {

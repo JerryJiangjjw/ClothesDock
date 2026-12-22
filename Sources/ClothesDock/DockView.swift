@@ -9,6 +9,13 @@ struct IconFrameKey: PreferenceKey {
     static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value.append(contentsOf: nextValue()) }
 }
 
+struct NamedIconFrameKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
 struct DockView: View {
     @ObservedObject var model: DockModel
     @ObservedObject var motion: ClotheslineMotion
@@ -27,6 +34,7 @@ struct DockView: View {
             .coordinateSpace(name: "clothesline")
         }
         .onPreferenceChange(IconFrameKey.self) { motion.updateIconFrames($0) }
+        .onPreferenceChange(NamedIconFrameKey.self) { motion.updateNamedIconFrames($0) }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in receiveFiles(providers) { model.pin($0) }; return true }
         .alert("晾晾", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) { Button("好") { model.error = nil } } message: { Text(model.error ?? "") }
     }
@@ -39,7 +47,10 @@ struct DockView: View {
                 ForEach(recent) { item in hanging(item, date: date) }
             }
         }
-            hanging(.trash, date: date)
+        if model.showsAgentTag {
+            HangingAgentTag(model: model, motion: motion, monitor: model.agentMonitor, date: date, enabled: enabled)
+        }
+        hanging(.trash, date: date)
     }
     func hanging(_ item: PinnedItem, date: Date) -> some View {
         HangingAppTile(model: model, motion: motion, item: item, date: date, enabled: enabled)
@@ -82,7 +93,9 @@ struct HangingAppTile: View {
                 let region = ClotheslineLayout.iconHoverRect(slot: geometry.size, iconSize: model.config.iconSize, position: t, edge: model.config.edge)
                 let slot = inner.frame(in: .named("clothesline"))
                 let icon = CGRect(x: slot.minX + region.minX, y: slot.minY + region.minY, width: region.width, height: region.height)
-                Color.clear.preference(key: IconFrameKey.self, value: [icon])
+                Color.clear
+                    .preference(key: IconFrameKey.self, value: [icon])
+                    .preference(key: NamedIconFrameKey.self, value: [item.path: icon])
             })
         }
         .frame(width: vertical ? model.config.iconSize + 112 : model.config.iconSize + 8,

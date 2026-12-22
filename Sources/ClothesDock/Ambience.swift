@@ -188,12 +188,170 @@ struct WindSprite: View {
     }
 }
 
+struct IconDropFlight: Identifiable, Equatable {
+    let id: UUID
+    let itemPath: String
+    let image: NSImage
+    let start: Date
+    let startFrame: CGRect
+    let screenSize: CGSize
+    let edge: Edge
+    let driftX: Double
+    let tiltSign: Double
+
+    let releaseDuration: TimeInterval = 0.08
+    let floorY: Double
+    let releaseY: Double
+    let dropDistance: Double
+    let fallDuration: TimeInterval
+    let bounceHeight: Double
+    let bounceDuration: TimeInterval
+
+    var impactTime: TimeInterval { releaseDuration + fallDuration }
+    var duration: TimeInterval { releaseDuration + fallDuration + bounceDuration }
+
+    init(
+        id: UUID = UUID(),
+        itemPath: String,
+        image: NSImage,
+        start: Date,
+        iconFrame: CGRect,
+        screenSize: CGSize,
+        edge: Edge,
+        tiltSign: Double? = nil
+    ) {
+        self.id = id
+        self.itemPath = itemPath
+        self.image = image
+        self.start = start
+        self.startFrame = iconFrame
+        self.screenSize = screenSize
+        self.edge = edge
+
+        let sign = tiltSign ?? (Bool.random() ? 1.0 : -1.0)
+        self.tiltSign = sign
+        switch edge {
+        case .left:
+            self.driftX = 16
+        case .right:
+            self.driftX = -16
+        case .top, .bottom:
+            self.driftX = 12 * sign
+        }
+
+        let rY = iconFrame.midY + 4
+        let bottomFloor = max(rY + 24, screenSize.height - iconFrame.height * 0.5 - 2)
+        let dist = max(24, bottomFloor - rY)
+        self.releaseY = rY
+        self.floorY = bottomFloor
+        self.dropDistance = dist
+        let computedFall = min(0.66, max(0.26, sqrt(dist / 900) * 0.56))
+        self.fallDuration = computedFall
+        self.bounceHeight = min(86, max(26, dist * 0.34))
+        self.bounceDuration = min(0.44, max(0.30, computedFall * 0.78))
+    }
+
+    func position(at t: TimeInterval) -> CGPoint {
+        let clamped = max(0, t)
+        let x0 = startFrame.midX
+        let y0 = startFrame.midY
+
+        if clamped < releaseDuration {
+            let k = clamped / releaseDuration
+            let smooth = k * k
+            return CGPoint(x: x0 + driftX * 0.1 * smooth, y: y0 + (releaseY - y0) * smooth)
+        }
+
+        if clamped < impactTime {
+            let u = min(1, max(0, (clamped - releaseDuration) / fallDuration))
+            // Pure quadratic gravity acceleration toward the bottom of the screen.
+            let x = x0 + driftX * (0.1 + 0.55 * u)
+            let y = releaseY + dropDistance * (u * u)
+            return CGPoint(x: min(max(startFrame.width * 0.5, x), max(startFrame.width * 0.5, screenSize.width - startFrame.width * 0.5)), y: y)
+        }
+
+        let b = min(1, max(0, (clamped - impactTime) / bounceDuration))
+        let x = x0 + driftX * (0.65 + 0.35 * b)
+        // Single parabolic bounce off the bottom edge, then settle and vanish.
+        let arc = 4 * b * (1 - b)
+        let settle = b > 0.5 ? (b - 0.5) * 10 : 0
+        let y = floorY - bounceHeight * arc + settle
+        return CGPoint(x: min(max(startFrame.width * 0.5, x), max(startFrame.width * 0.5, screenSize.width - startFrame.width * 0.5)), y: y)
+    }
+
+    func angle(at t: TimeInterval) -> Double {
+        let clamped = max(0, t)
+        if clamped < releaseDuration {
+            let k = clamped / releaseDuration
+            return 9 * tiltSign * k
+        }
+        if clamped < impactTime {
+            let u = min(1, (clamped - releaseDuration) / fallDuration)
+            return (9 + 13 * u) * tiltSign
+        }
+        let b = min(1, (clamped - impactTime) / bounceDuration)
+        return (22 - 14 * b) * tiltSign
+    }
+
+    func scale(at t: TimeInterval) -> CGSize {
+        let clamped = max(0, t)
+        if clamped < impactTime {
+            return CGSize(width: 1, height: 1)
+        }
+        let b = min(1, (clamped - impactTime) / bounceDuration)
+        // Squash on bottom impact, then restore during upward rebound and shrink gently as it fades.
+        let squashWindow = 0.18
+        let squash = b < squashWindow ? sin(.pi * (b / squashWindow)) : 0
+        let fadeShrink = b > 0.5 ? 1 - 0.16 * ((b - 0.5) / 0.5) : 1
+        return CGSize(
+            width: (1 + 0.15 * squash) * fadeShrink,
+            height: (1 - 0.15 * squash) * fadeShrink
+        )
+    }
+
+    func opacity(at t: TimeInterval) -> Double {
+        let clamped = max(0, t)
+        if clamped >= duration { return 0 }
+        if clamped < impactTime { return 1 }
+        let b = min(1, (clamped - impactTime) / bounceDuration)
+        let fadeStart = 0.46
+        guard b > fadeStart else { return 1 }
+        let k = min(1, (b - fadeStart) / (1 - fadeStart))
+        return max(0, 1 - k * k)
+    }
+
+    static func == (lhs: IconDropFlight, rhs: IconDropFlight) -> Bool {
+        lhs.id == rhs.id
+    }
+}
+
 struct AmbienceView: View {
     @ObservedObject var motion: ClotheslineMotion
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         ZStack(alignment: .topLeading) {
             if !reduceMotion {
+                if !motion.iconDrops.isEmpty {
+                    TimelineView(.animation(minimumInterval: 1.0 / 60)) { timeline in
+                        ForEach(motion.iconDrops) { drop in
+                            let t = timeline.date.timeIntervalSince(drop.start)
+                            let s = drop.scale(at: t)
+                            Image(nsImage: drop.image)
+                                .resizable()
+                                .interpolation(.high)
+                                .frame(width: drop.startFrame.width, height: drop.startFrame.height)
+                                .scaleEffect(x: s.width, y: s.height, anchor: .bottom)
+                                .rotationEffect(.degrees(drop.angle(at: t)))
+                                .opacity(drop.opacity(at: t))
+                                .shadow(color: .black.opacity(0.22 * drop.opacity(at: t)), radius: 4, y: 2)
+                                .position(drop.position(at: t))
+                                .task(id: drop.id) {
+                                    do { try await Task.sleep(nanoseconds: UInt64((drop.duration + 0.08) * 1_000_000_000)) } catch { return }
+                                    motion.removeIconDrop(id: drop.id)
+                                }
+                        }
+                    }
+                }
                 if let flight = motion.butterfly {
                     TimelineView(.animation(minimumInterval: 1.0 / 30)) { timeline in
                         let t = timeline.date.timeIntervalSince(flight.start)

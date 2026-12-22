@@ -37,15 +37,24 @@ final class DockHostingView: NSHostingView<DockView> {
         let firstLaunch = ConfigurationStore().load() == nil
         model = DockModel()
         model.settingsAction = { [weak self] in self?.showSettings() }
+        model.onUnpinnedQuit = { [weak self] item, image in self?.playUnpinnedQuitDrop(item: item, image: image) }
         setupStatus(); rebuildPanels(); registerShortcuts()
         model.$config.dropFirst().debounce(for: .milliseconds(100), scheduler: RunLoop.main).sink { [weak self] _ in self?.rebuildPanels() }.store(in: &subscriptions)
         model.$running.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.layoutPanels() }.store(in: &subscriptions)
+        model.agentMonitor.$sessions.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.layoutPanels() }.store(in: &subscriptions)
+        model.agentMonitor.$waitingRevision.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in self?.presentWaitingAgentPopover() }.store(in: &subscriptions)
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in Task { @MainActor in self?.updateVisibility() } }
+        if model.agentMonitor.hasWaitingSession {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                self?.presentWaitingAgentPopover()
+            }
+        }
         if firstLaunch || CommandLine.arguments.contains("--settings") { showSettings() }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { showSettings(); return true }
     func applicationWillTerminate(_ notification: Notification) {
+        model?.agentMonitor.setEnabled(false)
         model?.systemDock.restore(); timer?.invalidate()
         hotkeys.forEach { UnregisterEventHotKey($0) }
         if let eventHandler { RemoveEventHandler(eventHandler) }
@@ -97,7 +106,8 @@ final class DockHostingView: NSHostingView<DockView> {
         guard let model else { return }
         let config = model.config
         let recentCount = config.showRecent ? model.recent.filter { !model.items.contains($0) }.count : 0
-        let count = model.items.count + recentCount
+        let agentCount = model.showsAgentTag ? 1 : 0
+        let count = model.items.count + recentCount + agentCount
         let length = max(48, CGFloat(count) * (config.iconSize + 16) + 16 + (recentCount > 0 ? 18 : 0))
         for (index, screen) in screens.enumerated() {
             let panel = panels[index]
@@ -121,7 +131,7 @@ final class DockHostingView: NSHostingView<DockView> {
             // Use the resting frame and requested visibility, not intermediate
             // animation values, to avoid retriggering while the panel moves.
             let within = motions[index].dockFrame.insetBy(dx: -14, dy: -14).contains(mouse)
-            let show = !manualHidden && (!model.config.autoHide || nearEdge || (panel.targetVisible && within))
+            let show = !manualHidden && (!model.config.autoHide || nearEdge || model.agentPopoverOpen || (panel.targetVisible && within))
             guard panel.targetVisible != show else { continue }
             panel.targetVisible = show; panel.visibilityRevision += 1
             let revision = panel.visibilityRevision
@@ -139,12 +149,13 @@ final class DockHostingView: NSHostingView<DockView> {
                 motion.stopSchedulingAmbience()
             }
             let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let keepAmbienceForDrop = !motion.iconDrops.isEmpty
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = reduceMotion ? 0.12 : (show ? 0.28 : 0.22)
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 panel.animator().alphaValue = show ? 1 : 0
                 rope.animator().alphaValue = show ? 1 : 0
-                ambience.animator().alphaValue = show ? 1 : 0
+                ambience.animator().alphaValue = (show || keepAmbienceForDrop) ? 1 : 0
                 panel.animator().setFrame(ClotheslineLayout.visibilityFrame(motion.dockFrame, edge: model.config.edge, visible: show, reduceMotion: reduceMotion), display: true)
                 rope.animator().setFrame(ClotheslineLayout.visibilityFrame(motion.ropeFrame, edge: model.config.edge, visible: show, reduceMotion: reduceMotion), display: true)
             } completionHandler: {
@@ -164,9 +175,37 @@ final class DockHostingView: NSHostingView<DockView> {
             window.title = "晾晾 · 设置"; window.isReleasedWhenClosed = false
             window.minSize = NSSize(width: 740, height: 580)
             window.setFrameAutosaveName("ClothesDockSettings")
-            window.contentView = NSHostingView(rootView: SettingsView(model: model, systemDock: model.systemDock)); window.center(); settingsWindow = window
+            window.contentView = NSHostingView(rootView: SettingsView(model: model, systemDock: model.systemDock, agentMonitor: model.agentMonitor)); window.center(); settingsWindow = window
         }
         NSApp.activate(ignoringOtherApps: true); settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+    private func presentWaitingAgentPopover() {
+        guard let model, model.config.showAgentStatus, model.config.autoPopupOnWaiting, model.showsAgentTag, !motions.isEmpty else { return }
+        let mouse = NSEvent.mouseLocation
+        let index = screens.firstIndex(where: { $0.frame.contains(mouse) }) ?? 0
+        guard index < motions.count, index < panels.count else { return }
+        let wasVisible = panels[index].targetVisible
+        manualHidden = false
+        model.agentPopoverOpen = true
+        layoutPanels()
+        updateVisibility()
+        let motion = motions[index]
+        if wasVisible {
+            motion.requestAutoPopover = true
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak motion] in
+                motion?.requestAutoPopover = true
+            }
+        }
+    }
+    private func playUnpinnedQuitDrop(item: PinnedItem, image: NSImage) {
+        guard let model, model.config.quitDropAnimation, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        for (index, motion) in motions.enumerated() where motion.isVisible {
+            if index < ambiencePanels.count {
+                ambiencePanels[index].alphaValue = 1
+            }
+            motion.spawnIconDrop(itemPath: item.path, image: image, iconSize: model.config.iconSize)
+        }
     }
     @objc func toggleDock() { manualHidden.toggle(); updateVisibility() }
     @objc private func restoreDock() { model.systemDock.restore() }

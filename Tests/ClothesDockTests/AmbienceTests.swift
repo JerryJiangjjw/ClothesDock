@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import ClothesDock
@@ -56,5 +57,39 @@ struct AmbienceTests {
         #expect(motion.gust == gust)
         motion.stopAmbience()
         #expect(motion.butterfly == nil && motion.gust.start == .distantPast)
+    }
+    @Test func iconDropFallsToScreenBottomBouncesOnceAndFadesOut() {
+        let screenSize = CGSize(width: 1920, height: 1080)
+        let image = NSImage(size: NSSize(width: 52, height: 52))
+        for (edge, startRect) in [
+            (Edge.top, CGRect(x: 600, y: 74, width: 52, height: 52)),
+            (.bottom, CGRect(x: 600, y: 956, width: 52, height: 52)),
+            (.left, CGRect(x: 60, y: 460, width: 52, height: 52)),
+            (.right, CGRect(x: 1808, y: 460, width: 52, height: 52))
+        ] {
+            let drop = IconDropFlight(
+                itemPath: "/Applications/Test.app",
+                image: image,
+                start: Date(),
+                iconFrame: startRect,
+                screenSize: screenSize,
+                edge: edge,
+                tiltSign: 1
+            )
+            let p0 = drop.position(at: 0)
+            #expect(abs(p0.x - startRect.midX) < 0.01 && abs(p0.y - startRect.midY) < 0.01)
+
+            let impact = drop.position(at: drop.impactTime)
+            #expect(abs(impact.y - drop.floorY) < 0.01)
+            #expect(drop.opacity(at: drop.impactTime) == 1)
+
+            let squashScale = drop.scale(at: drop.impactTime + drop.bounceDuration * 0.09)
+            #expect(squashScale.width > 1.05 && squashScale.height < 0.95)
+
+            let bouncePeak = drop.position(at: drop.impactTime + drop.bounceDuration * 0.5)
+            #expect(bouncePeak.y < drop.floorY - 15)
+
+            #expect(drop.opacity(at: drop.duration) == 0)
+        }
     }
 }

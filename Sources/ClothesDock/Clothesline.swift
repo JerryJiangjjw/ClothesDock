@@ -58,8 +58,10 @@ enum ClotheslineLayout {
 @MainActor final class ClotheslineMotion: ObservableObject {
     @Published private(set) var pulse = Date.distantPast
     @Published var isVisible = true
+    @Published var requestAutoPopover = false
     @Published var butterfly: ButterflyFlight?
     @Published var gust = GustState()
+    @Published var iconDrops: [IconDropFlight] = []
     private(set) var focus = 0.5
     private(set) var strength = 1.0
     private var ambienceTask: Task<Void, Never>?
@@ -69,6 +71,7 @@ enum ClotheslineLayout {
     @Published var ambienceFrame = CGRect.zero
     var edge: Edge = .bottom
     var iconFrames: [CGRect] = []
+    var namedIconFrames: [String: CGRect] = [:]
     func position(local coordinate: Double) -> Double {
         let value: Double
         if edge.isVertical { value = (ropeFrame.maxY - dockFrame.maxY + coordinate) / max(1, ropeFrame.height) }
@@ -106,6 +109,40 @@ enum ClotheslineLayout {
             pendingButterflyReveal = false
             playAmbience(effect: .butterfly, dockSize: dockFrame.size)
         }
+    }
+
+    func updateNamedIconFrames(_ frames: [String: CGRect]) {
+        if frames != namedIconFrames {
+            namedIconFrames = frames
+        }
+    }
+
+    func spawnIconDrop(itemPath: String, image: NSImage, iconSize: Double) {
+        guard isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        guard ambienceFrame.width > 0, ambienceFrame.height > 0 else { return }
+        let fallbackLocal = CGRect(
+            x: max(0, (dockFrame.width - iconSize) / 2),
+            y: max(0, (dockFrame.height - iconSize) / 2),
+            width: iconSize,
+            height: iconSize
+        )
+        let localRect = namedIconFrames[itemPath] ?? fallbackLocal
+        let ropePos = position(local: edge.isVertical ? localRect.midY : localRect.midX)
+        trigger(at: ropePos, launch: false)
+        let screenRect = AmbienceLayout.iconOnScreen(localRect, dock: dockFrame, screen: ambienceFrame)
+        let drop = IconDropFlight(
+            itemPath: itemPath,
+            image: image,
+            start: Date(),
+            iconFrame: screenRect,
+            screenSize: ambienceFrame.size,
+            edge: edge
+        )
+        iconDrops.append(drop)
+    }
+
+    func removeIconDrop(id: UUID) {
+        iconDrops.removeAll { $0.id == id }
     }
 
     func playRevealAmbience(effect: AnimationEffect) {
