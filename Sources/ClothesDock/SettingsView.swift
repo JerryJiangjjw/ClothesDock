@@ -127,7 +127,7 @@ struct SettingsView: View {
                     ForEach(AnimationEffect.allCases, id: \.self) { effect in Text(effect.label).tag(effect) }
                 }.pickerStyle(.segmented)
                 Toggle(isOn: $model.config.quitDropAnimation) {
-                    settingLabel("退出时图标脱落动效", detail: "未固定到晾衣绳的应用退出后，图标从木夹脱落到屏幕底部反弹一下后消失。")
+                    settingLabel("退出时随风吹走动效", detail: "未固定到晾衣绳的应用退出后，图标从木夹松开并随微风飘远消失。")
                 }
                 .onChange(of: model.config.quitDropAnimation) { _, enabled in
                     if enabled && model.config.showRecent {

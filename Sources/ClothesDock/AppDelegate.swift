@@ -132,6 +132,9 @@ final class DockHostingView: NSHostingView<DockView> {
             // animation values, to avoid retriggering while the panel moves.
             let within = motions[index].dockFrame.insetBy(dx: -14, dy: -14).contains(mouse)
             let show = !manualHidden && (!model.config.autoHide || nearEdge || model.agentPopoverOpen || (panel.targetVisible && within))
+            if !show && !panel.targetVisible && motions[index].iconDrops.isEmpty && ambiencePanels[index].alphaValue > 0 {
+                ambiencePanels[index].alphaValue = 0
+            }
             guard panel.targetVisible != show else { continue }
             panel.targetVisible = show; panel.visibilityRevision += 1
             let revision = panel.visibilityRevision

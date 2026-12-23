@@ -1287,13 +1287,13 @@ enum LocalProcessScanner {
         return results
     }
 
-    static func enrich(_ session: AgentSession) -> AgentSession {
+    static func enrich(_ session: AgentSession, isAlive: (Int32) -> Bool = LocalProcessScanner.isProcessAlive) -> AgentSession {
         var updated = session
         if updated.surface == nil {
             updated.surface = AgentNavigator.detectAntigravitySurface(transcriptPath: updated.transcriptPath)
         }
 
-        if let pid = updated.pid, isProcessAlive(pid) {
+        if let pid = updated.pid, isAlive(pid) {
             let anc = inspectAncestors(startingAt: pid)
             applyAncestorInfo(anc, to: &updated)
         }
@@ -1302,7 +1302,7 @@ enum LocalProcessScanner {
         // locate the live agent or interactive terminal shell in the same working directory to recover the exact terminal tab!
         let lacksTarget = (updated.tty ?? "").isEmpty && (updated.hostAppPath ?? "").isEmpty && (updated.hostBundleId ?? "").isEmpty && (updated.tmuxPane ?? "").isEmpty
         if lacksTarget, let recoveredPid = findLiveTerminalProcess(agent: updated.agent, cwd: updated.cwd) {
-            if updated.pid == nil || !isProcessAlive(updated.pid ?? 0) {
+            if updated.pid == nil || !isAlive(updated.pid ?? 0) {
                 updated.pid = recoveredPid
             }
             let anc = inspectAncestors(startingAt: recoveredPid)
@@ -1695,7 +1695,7 @@ enum AgentSessionMerger {
                 if (session.hostBundleId ?? "").isEmpty { session.hostBundleId = matchingProc.hostBundleId }
                 if session.hostPid == nil { session.hostPid = matchingProc.hostPid }
             }
-            session = LocalProcessScanner.enrich(session)
+            session = LocalProcessScanner.enrich(session, isAlive: isAlive)
             if let enrichedPid = session.pid, isAlive(enrichedPid) {
                 hookPids.insert(enrichedPid)
             }

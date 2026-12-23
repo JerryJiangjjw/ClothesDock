@@ -24,6 +24,7 @@ struct HangingAgentTag: View {
                 monitor: monitor,
                 hover: hovered,
                 angle: motion.angle(at: t, date: date, enabled: activeMotion),
+                clipAngle: motion.clipAngle(at: t, date: date, enabled: activeMotion),
                 showingPopover: $showingPopover,
                 onManualToggle: { autoOpened = false },
                 interaction: { launch in
@@ -86,6 +87,7 @@ private struct AgentHangTagTile: View {
     @ObservedObject var monitor: AgentMonitor
     let hover: Bool
     let angle: Double
+    let clipAngle: Double
     @Binding var showingPopover: Bool
     let onManualToggle: () -> Void
     let interaction: (Bool) -> Void
@@ -130,46 +132,51 @@ private struct AgentHangTagTile: View {
             let right = model.config.edge == .right
             let width = vertical ? size + 32 : size + 8
             let height = vertical ? size + 8 : size + 32
+            let ropeAnchor: UnitPoint = vertical
+                ? (right ? UnitPoint(x: 1 - 12 / width, y: 0.5) : UnitPoint(x: 12 / width, y: 0.5))
+                : UnitPoint(x: 0.5, y: 12 / height)
+            let tug: Double = (hover && model.config.magnify && !reduceMotion) ? 2.2 : 0
             ZStack(alignment: .topLeading) {
-                tagCard(size: size)
-                    .background(
-                        NativeAgentPopoverAnchor(
-                            isPresented: $showingPopover,
-                            preferredEdge: preferredRectEdge,
-                            model: model,
-                            monitor: monitor
+                ZStack(alignment: .topLeading) {
+                    tagCard(size: size)
+                        .background(
+                            NativeAgentPopoverAnchor(
+                                isPresented: $showingPopover,
+                                preferredEdge: preferredRectEdge,
+                                model: model,
+                                monitor: monitor
+                            )
                         )
-                    )
-                    .position(
-                        x: vertical ? (right ? width - 16 - size / 2 : 16 + size / 2) : width / 2,
-                        y: vertical ? height / 2 : 16 + size / 2
-                    )
-                AgentStatusDot(state: primaryState, active: !monitor.sessions.isEmpty)
-                    .position(
-                        x: vertical ? (right ? 8 : width - 8) : width / 2,
-                        y: vertical ? height / 2 : 16 + size + 6
-                    )
-                clip.rotationEffect(.degrees(vertical ? (right ? -90 : 90) : -6))
+                        .position(
+                            x: vertical ? (right ? width - 16 - size / 2 - tug : 16 + size / 2 + tug) : width / 2,
+                            y: vertical ? height / 2 : 16 + size / 2 + tug
+                        )
+                    AgentStatusDot(state: primaryState, active: !monitor.sessions.isEmpty)
+                        .position(
+                            x: vertical ? (right ? 8 - tug : width - 8 + tug) : width / 2,
+                            y: vertical ? height / 2 : 16 + size + 6 + tug
+                        )
+                }
+                .frame(width: width, height: height)
+                .rotationEffect(.degrees(angle), anchor: ropeAnchor)
+
+                clip.rotationEffect(.degrees(vertical ? (right ? -90 : 90) : -5))
                     .position(
                         x: vertical ? (right ? width - 12 : 12) : width / 2,
                         y: vertical ? height / 2 : 12
                     )
+                    .frame(width: width, height: height)
+                    .rotationEffect(.degrees(clipAngle), anchor: ropeAnchor)
                     .zIndex(1)
             }
             .frame(width: width, height: height)
-            .rotationEffect(
-                .degrees(angle),
-                anchor: vertical
-                    ? (right ? UnitPoint(x: 1 - 12 / width, y: 0.5) : UnitPoint(x: 12 / width, y: 0.5))
-                    : UnitPoint(x: 0.5, y: 12 / height)
-            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
         .help(tooltip)
         .accessibilityLabel(tooltip)
-        .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.5), value: hover)
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.72, blendDuration: 0.08), value: hover)
         .onChange(of: hover) { _, inside in
             if inside { interaction(false) }
         }
@@ -208,9 +215,9 @@ private struct AgentHangTagTile: View {
             .padding(.top, 2)
         }
         .frame(width: size, height: size)
-        .shadow(color: .black.opacity(0.18), radius: 3, x: 0, y: 2)
+        .shadow(color: .black.opacity(hover ? 0.24 : 0.16), radius: hover ? 5.5 : 3, x: -sin(angle * .pi / 180) * 2.5, y: 2)
         .scaleEffect(
-            hover && model.config.magnify ? 1.22 : 1,
+            hover && model.config.magnify ? 1.20 : 1,
             anchor: model.config.edge.isVertical ? (model.config.edge == .right ? .trailing : .leading) : .top
         )
     }

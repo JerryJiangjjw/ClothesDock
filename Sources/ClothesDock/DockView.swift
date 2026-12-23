@@ -23,7 +23,7 @@ struct DockView: View {
     var vertical: Bool { model.config.edge.isVertical }
     var enabled: Bool { model.config.magnify && !reduceMotion && motion.isVisible }
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !enabled)) { timeline in
+        TimelineView(.animation(minimumInterval: motion.timelineInterval, paused: !enabled)) { timeline in
             Group {
                 if vertical {
                     ScrollView(.vertical, showsIndicators: false) { VStack(spacing: 8) { tiles(date: timeline.date) }.padding(.vertical, 12) }
@@ -71,10 +71,16 @@ struct HangingAppTile: View {
             let t = motion.position(local: vertical ? local.midY : local.midX)
             let cross = 14 + motion.displacement(at: t, date: date, enabled: enabled)
             let right = model.config.edge == .right
-            AppTile(model: model, item: item, hover: hovered,
-                    angle: motion.angle(at: t, date: date, enabled: enabled), interaction: { launch in
-                if enabled { motion.trigger(at: t, launch: launch) }
-            })
+            AppTile(
+                model: model,
+                item: item,
+                hover: hovered,
+                angle: motion.angle(at: t, date: date, enabled: enabled),
+                clipAngle: motion.clipAngle(at: t, date: date, enabled: enabled),
+                interaction: { launch in
+                    if enabled { motion.trigger(at: t, launch: launch) }
+                }
+            )
             .position(x: vertical ? (right ? geometry.size.width - cross + 12 - (model.config.iconSize + 32) / 2 : cross - 12 + (model.config.iconSize + 32) / 2) : geometry.size.width / 2,
                       y: vertical ? geometry.size.height / 2 : cross - 12 + (model.config.iconSize + 32) / 2)
             .frame(width: geometry.size.width, height: geometry.size.height)
@@ -109,6 +115,7 @@ struct AppTile: View {
     let item: PinnedItem
     let hover: Bool
     let angle: Double
+    let clipAngle: Double
     let interaction: (Bool) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
@@ -118,20 +125,37 @@ struct AppTile: View {
             let right = model.config.edge == .right
             let width = vertical ? size + 32 : size + 8
             let height = vertical ? size + 8 : size + 32
+            let ropeAnchor: UnitPoint = vertical
+                ? (right ? UnitPoint(x: 1 - 12 / width, y: 0.5) : UnitPoint(x: 12 / width, y: 0.5))
+                : UnitPoint(x: 0.5, y: 12 / height)
+            let tug: Double = (hover && model.config.magnify && !reduceMotion) ? 2.2 : 0
             ZStack(alignment: .topLeading) {
-                icon.position(x: vertical ? (right ? width - 16 - size / 2 : 16 + size / 2) : width / 2,
-                              y: vertical ? height / 2 : 16 + size / 2)
-                indicator.position(x: vertical ? (right ? 8 : width - 8) : width / 2,
-                                   y: vertical ? height / 2 : 16 + size + 6)
-                clip.rotationEffect(.degrees(vertical ? (right ? -90 : 90) : -6))
-                    .position(x: vertical ? (right ? width - 12 : 12) : width / 2,
-                              y: vertical ? height / 2 : 12)
+                ZStack(alignment: .topLeading) {
+                    icon.position(
+                        x: vertical ? (right ? width - 16 - size / 2 - tug : 16 + size / 2 + tug) : width / 2,
+                        y: vertical ? height / 2 : 16 + size / 2 + tug
+                    )
+                    indicator.position(
+                        x: vertical ? (right ? 8 - tug : width - 8 + tug) : width / 2,
+                        y: vertical ? height / 2 : 16 + size + 6 + tug
+                    )
+                }
+                .frame(width: width, height: height)
+                .rotationEffect(.degrees(angle), anchor: ropeAnchor)
+
+                clip.rotationEffect(.degrees(vertical ? (right ? -90 : 90) : -5))
+                    .position(
+                        x: vertical ? (right ? width - 12 : 12) : width / 2,
+                        y: vertical ? height / 2 : 12
+                    )
+                    .frame(width: width, height: height)
+                    .rotationEffect(.degrees(clipAngle), anchor: ropeAnchor)
                     .zIndex(1)
-            }.frame(width: width, height: height)
-                .rotationEffect(.degrees(angle), anchor: vertical ? (right ? UnitPoint(x: 1 - 12 / width, y: 0.5) : UnitPoint(x: 12 / width, y: 0.5)) : UnitPoint(x: 0.5, y: 12 / height))
-                .contentShape(Rectangle())
+            }
+            .frame(width: width, height: height)
+            .contentShape(Rectangle())
         }.buttonStyle(.plain).focusEffectDisabled().help(item.name).accessibilityLabel(item.name)
-        .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.5), value: hover)
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.72, blendDuration: 0.08), value: hover)
         .onChange(of: hover) { _, inside in
             if inside { interaction(false) }
         }
@@ -171,7 +195,8 @@ struct AppTile: View {
     private var icon: some View {
         Image(nsImage: model.icon(item)).resizable().interpolation(.high)
             .frame(width: model.config.iconSize, height: model.config.iconSize)
-            .scaleEffect(hover && model.config.magnify ? 1.22 : 1, anchor: model.config.edge.isVertical ? (model.config.edge == .right ? .trailing : .leading) : .top)
+            .shadow(color: .black.opacity(hover ? 0.24 : 0.14), radius: hover ? 5.5 : 2.5, x: -sin(angle * .pi / 180) * 2.5, y: 2)
+            .scaleEffect(hover && model.config.magnify ? 1.20 : 1, anchor: model.config.edge.isVertical ? (model.config.edge == .right ? .trailing : .leading) : .top)
     }
     private var indicator: some View {
         Circle().fill(model.app(item) == nil ? .clear : (model.app(item)?.isActive == true ? .blue : .primary.opacity(0.6))).frame(width: 4, height: 4)

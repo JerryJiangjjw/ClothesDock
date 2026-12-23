@@ -58,7 +58,7 @@ struct AmbienceTests {
         motion.stopAmbience()
         #expect(motion.butterfly == nil && motion.gust.start == .distantPast)
     }
-    @Test func iconDropFallsToScreenBottomBouncesOnceAndFadesOut() {
+    @Test func unpinnedQuitIconIsBlownAwayByWindAndFadesOutAcrossAllEdges() {
         let screenSize = CGSize(width: 1920, height: 1080)
         let image = NSImage(size: NSSize(width: 52, height: 52))
         for (edge, startRect) in [
@@ -78,18 +78,53 @@ struct AmbienceTests {
             )
             let p0 = drop.position(at: 0)
             #expect(abs(p0.x - startRect.midX) < 0.01 && abs(p0.y - startRect.midY) < 0.01)
+            #expect(drop.opacity(at: 0) == 1)
 
-            let impact = drop.position(at: drop.impactTime)
-            #expect(abs(impact.y - drop.floorY) < 0.01)
-            #expect(drop.opacity(at: drop.impactTime) == 1)
+            let mid = drop.position(at: drop.duration * 0.55)
+            let end = drop.position(at: drop.duration)
 
-            let squashScale = drop.scale(at: drop.impactTime + drop.bounceDuration * 0.09)
-            #expect(squashScale.width > 1.05 && squashScale.height < 0.95)
+            switch edge {
+            case .bottom:
+                // Sweeps downwind rightward and lifts upward into open screen air rather than dropping to the floor.
+                #expect(mid.x > startRect.midX + 80)
+                #expect(end.x > mid.x + 120)
+                #expect(end.y < startRect.midY - 80)
+            case .top:
+                // Sweeps downwind rightward while peeling downward away from the menu bar, then curling in the breeze.
+                #expect(mid.x > startRect.midX + 80)
+                #expect(end.x > mid.x + 120)
+                #expect(mid.y > startRect.midY + 45)
+            case .left:
+                // Peels rightward into the screen and lifts upward on the breeze.
+                #expect(mid.x > startRect.midX + 70)
+                #expect(end.x > mid.x + 110)
+                #expect(end.y < startRect.midY - 75)
+            case .right:
+                // Peels leftward into the screen and lifts upward on the breeze.
+                #expect(mid.x < startRect.midX - 70)
+                #expect(end.x < mid.x - 110)
+                #expect(end.y < startRect.midY - 75)
+            }
 
-            let bouncePeak = drop.position(at: drop.impactTime + drop.bounceDuration * 0.5)
-            #expect(bouncePeak.y < drop.floorY - 15)
-
+            // Shrinks smoothly into the distance with aerodynamic tilt/flutter, then fades completely.
+            let endScale = drop.scale(at: drop.duration)
+            #expect(endScale.width < 0.65 && endScale.height < 0.65)
+            #expect(abs(drop.angle(at: drop.duration * 0.7)) > 10)
+            #expect(abs(drop.flutterAngle(at: drop.duration * 0.45)) > 5)
+            #expect(drop.opacity(at: drop.duration * 0.25) == 1)
             #expect(drop.opacity(at: drop.duration) == 0)
         }
+
+        // Near a screen corner on horizontal edges, automatic wind direction blows toward open screen space.
+        let nearRightCorner = IconDropFlight(
+            itemPath: "/Applications/Corner.app",
+            image: image,
+            start: Date(),
+            iconFrame: CGRect(x: 1750, y: 956, width: 52, height: 52),
+            screenSize: screenSize,
+            edge: .bottom
+        )
+        #expect(nearRightCorner.windSign == -1)
+        #expect(nearRightCorner.position(at: nearRightCorner.duration).x < 1750)
     }
 }

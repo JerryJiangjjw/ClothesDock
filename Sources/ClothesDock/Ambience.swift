@@ -34,12 +34,17 @@ struct GustState: Equatable {
     func displacement(at position: Double, date: Date) -> Double {
         guard isActive(at: date) else { return 0 }
         let t = date.timeIntervalSince(start), d = position - front(date)
-        return 16 * sin(.pi * progress(at: date)) * exp(-pow(d / 0.22, 2)) * sin(t * 9)
+        let packet = sin(.pi * progress(at: date)) * exp(-pow(d / 0.24, 2))
+        return 13 * packet * (0.45 + 0.55 * sin(t * 6.8 - (fromStart ? 1 : -1) * position * 4))
     }
     func angle(at position: Double, date: Date) -> Double {
         guard isActive(at: date) else { return 0 }
         let t = date.timeIntervalSince(start), d = position - front(date)
-        return 30 * sin(.pi * progress(at: date)) * exp(-pow(d / 0.22, 2)) * sin(t * 7 + position * 2)
+        let packet = sin(.pi * progress(at: date)) * exp(-pow(d / 0.25, 2))
+        let leewardSign: Double = fromStart ? -1.0 : 1.0
+        let lean = 14.5 * leewardSign
+        let flutter = 8.5 * sin(t * 7.8 + position * 5.2)
+        return packet * (lean + flutter)
     }
 }
 
@@ -196,19 +201,16 @@ struct IconDropFlight: Identifiable, Equatable {
     let startFrame: CGRect
     let screenSize: CGSize
     let edge: Edge
-    let driftX: Double
-    let tiltSign: Double
+    let windSign: Double
+    let horizontalSign: Double
+    let downwindDistance: Double
+    let liftDistance: Double
 
-    let releaseDuration: TimeInterval = 0.08
-    let floorY: Double
-    let releaseY: Double
-    let dropDistance: Double
-    let fallDuration: TimeInterval
-    let bounceHeight: Double
-    let bounceDuration: TimeInterval
+    let releaseDuration: TimeInterval = 0.11
+    let flightDuration: TimeInterval = 0.95
 
-    var impactTime: TimeInterval { releaseDuration + fallDuration }
-    var duration: TimeInterval { releaseDuration + fallDuration + bounceDuration }
+    var duration: TimeInterval { releaseDuration + flightDuration }
+    var ropeSweepSign: Double { windSign }
 
     init(
         id: UUID = UUID(),
@@ -218,7 +220,8 @@ struct IconDropFlight: Identifiable, Equatable {
         iconFrame: CGRect,
         screenSize: CGSize,
         edge: Edge,
-        tiltSign: Double? = nil
+        tiltSign: Double? = nil,
+        preferredWindSign: Double? = nil
     ) {
         self.id = id
         self.itemPath = itemPath
@@ -228,100 +231,263 @@ struct IconDropFlight: Identifiable, Equatable {
         self.screenSize = screenSize
         self.edge = edge
 
-        let sign = tiltSign ?? (Bool.random() ? 1.0 : -1.0)
-        self.tiltSign = sign
+        let resolvedSign: Double
+        if let tiltSign {
+            resolvedSign = tiltSign >= 0 ? 1.0 : -1.0
+        } else if edge.isVertical {
+            resolvedSign = iconFrame.midY < max(180, screenSize.height * 0.24) ? -1.0 : 1.0
+        } else if iconFrame.midX > screenSize.width * 0.76 {
+            resolvedSign = -1.0
+        } else if iconFrame.midX < screenSize.width * 0.24 {
+            resolvedSign = 1.0
+        } else if let preferredWindSign {
+            resolvedSign = preferredWindSign >= 0 ? 1.0 : -1.0
+        } else {
+            resolvedSign = Bool.random() ? 1.0 : -1.0
+        }
+        self.windSign = resolvedSign
+
         switch edge {
         case .left:
-            self.driftX = 16
+            self.horizontalSign = 1.0
+            self.downwindDistance = min(330, max(230, screenSize.width * 0.165))
+            self.liftDistance = min(145, max(92, screenSize.height * 0.125))
         case .right:
-            self.driftX = -16
-        case .top, .bottom:
-            self.driftX = 12 * sign
+            self.horizontalSign = -1.0
+            self.downwindDistance = min(330, max(230, screenSize.width * 0.165))
+            self.liftDistance = min(145, max(92, screenSize.height * 0.125))
+        case .bottom:
+            self.horizontalSign = resolvedSign
+            self.downwindDistance = min(350, max(240, screenSize.width * 0.175))
+            self.liftDistance = min(152, max(96, screenSize.height * 0.132))
+        case .top:
+            self.horizontalSign = resolvedSign
+            self.downwindDistance = min(350, max(240, screenSize.width * 0.175))
+            self.liftDistance = min(112, max(74, screenSize.height * 0.095))
         }
+    }
 
-        let rY = iconFrame.midY + 4
-        let bottomFloor = max(rY + 24, screenSize.height - iconFrame.height * 0.5 - 2)
-        let dist = max(24, bottomFloor - rY)
-        self.releaseY = rY
-        self.floorY = bottomFloor
-        self.dropDistance = dist
-        let computedFall = min(0.66, max(0.26, sqrt(dist / 900) * 0.56))
-        self.fallDuration = computedFall
-        self.bounceHeight = min(86, max(26, dist * 0.34))
-        self.bounceDuration = min(0.44, max(0.30, computedFall * 0.78))
+    func progress(at t: TimeInterval) -> Double {
+        min(1, max(0, t / duration))
     }
 
     func position(at t: TimeInterval) -> CGPoint {
-        let clamped = max(0, t)
+        let s = progress(at: t)
         let x0 = startFrame.midX
         let y0 = startFrame.midY
 
-        if clamped < releaseDuration {
-            let k = clamped / releaseDuration
-            let smooth = k * k
-            return CGPoint(x: x0 + driftX * 0.1 * smooth, y: y0 + (releaseY - y0) * smooth)
-        }
+        // Gentle leeward tug while unclipping, then smooth aerodynamic acceleration downwind.
+        let alongProgress = 0.14 * s + 0.86 * pow(s, 2.15)
+        let breezeWave = sin(s * .pi * 2.2) * 14.0 * sin(.pi * s)
 
-        if clamped < impactTime {
-            let u = min(1, max(0, (clamped - releaseDuration) / fallDuration))
-            // Pure quadratic gravity acceleration toward the bottom of the screen.
-            let x = x0 + driftX * (0.1 + 0.55 * u)
-            let y = releaseY + dropDistance * (u * u)
-            return CGPoint(x: min(max(startFrame.width * 0.5, x), max(startFrame.width * 0.5, screenSize.width - startFrame.width * 0.5)), y: y)
+        switch edge {
+        case .bottom:
+            let unclipSlip = 48.0 * s * exp(-s * 10.5)
+            let updraft = liftDistance * (0.68 * pow(s, 1.85) + 0.32 * pow(s, 2.8))
+            return CGPoint(
+                x: x0 + windSign * downwindDistance * alongProgress,
+                y: y0 + unclipSlip - updraft + breezeWave * 0.65
+            )
+        case .top:
+            let inwardDrift = liftDistance * sin(s * .pi * 0.76)
+            return CGPoint(
+                x: x0 + windSign * downwindDistance * alongProgress,
+                y: y0 + inwardDrift + breezeWave * 0.65
+            )
+        case .left, .right:
+            let crossLift = liftDistance * (0.68 * pow(s, 1.75) + 0.32 * pow(s, 2.6))
+            return CGPoint(
+                x: x0 + horizontalSign * downwindDistance * alongProgress,
+                y: y0 - windSign * crossLift + breezeWave * 0.70
+            )
         }
+    }
 
-        let b = min(1, max(0, (clamped - impactTime) / bounceDuration))
-        let x = x0 + driftX * (0.65 + 0.35 * b)
-        // Single parabolic bounce off the bottom edge, then settle and vanish.
-        let arc = 4 * b * (1 - b)
-        let settle = b > 0.5 ? (b - 0.5) * 10 : 0
-        let y = floorY - bounceHeight * arc + settle
-        return CGPoint(x: min(max(startFrame.width * 0.5, x), max(startFrame.width * 0.5, screenSize.width - startFrame.width * 0.5)), y: y)
+    func tangent(at normalizedProgress: Double) -> CGPoint {
+        let c = min(0.98, max(0.02, normalizedProgress))
+        let delta = 0.02
+        let p0 = position(at: (c - delta) * duration)
+        let p1 = position(at: (c + delta) * duration)
+        let dx = p1.x - p0.x
+        let dy = p1.y - p0.y
+        let len = max(0.0001, hypot(dx, dy))
+        return CGPoint(x: dx / len, y: dy / len)
+    }
+
+    func streamlinePoint(at u: Double, laneOffset: Double) -> CGPoint {
+        let base: CGPoint
+        let dir: CGPoint
+        if u < 0 {
+            let entryDir = tangent(at: 0.04)
+            let origin = position(at: 0)
+            let upwindSpan = downwindDistance * 0.92
+            base = CGPoint(x: origin.x + entryDir.x * (u * upwindSpan), y: origin.y + entryDir.y * (u * upwindSpan))
+            dir = entryDir
+        } else if u > 1 {
+            let exitDir = tangent(at: 0.96)
+            let end = position(at: duration)
+            let downwindSpan = downwindDistance * 1.15
+            let extra = u - 1
+            base = CGPoint(x: end.x + exitDir.x * (extra * downwindSpan), y: end.y + exitDir.y * (extra * downwindSpan))
+            dir = exitDir
+        } else {
+            base = position(at: u * duration)
+            dir = tangent(at: u)
+        }
+        let normal = CGPoint(x: -dir.y, y: dir.x)
+        let swirl = laneOffset + sin(u * .pi * 2.6 + laneOffset * 0.14) * 5.5
+        return CGPoint(x: base.x + normal.x * swirl, y: base.y + normal.y * swirl)
     }
 
     func angle(at t: TimeInterval) -> Double {
-        let clamped = max(0, t)
-        if clamped < releaseDuration {
-            let k = clamped / releaseDuration
-            return 9 * tiltSign * k
-        }
-        if clamped < impactTime {
-            let u = min(1, (clamped - releaseDuration) / fallDuration)
-            return (9 + 13 * u) * tiltSign
-        }
-        let b = min(1, (clamped - impactTime) / bounceDuration)
-        return (22 - 14 * b) * tiltSign
+        let s = progress(at: t)
+        let unclipSwing = -16.0 * sin(min(1, s / 0.22) * .pi * 0.5)
+        let windBank = 64.0 * pow(s, 1.45)
+        let flutter = 11.5 * sin(s * .pi * 3.4) * sin(.pi * s)
+        return horizontalSign * (unclipSwing + windBank + flutter)
+    }
+
+    func flutterAngle(at t: TimeInterval) -> Double {
+        let s = progress(at: t)
+        let envelope = sin(.pi * min(1, s * 1.04))
+        return envelope * (24.0 * sin(s * .pi * 3.1) + 8.5 * cos(s * .pi * 5.2))
     }
 
     func scale(at t: TimeInterval) -> CGSize {
-        let clamped = max(0, t)
-        if clamped < impactTime {
-            return CGSize(width: 1, height: 1)
-        }
-        let b = min(1, (clamped - impactTime) / bounceDuration)
-        // Squash on bottom impact, then restore during upward rebound and shrink gently as it fades.
-        let squashWindow = 0.18
-        let squash = b < squashWindow ? sin(.pi * (b / squashWindow)) : 0
-        let fadeShrink = b > 0.5 ? 1 - 0.16 * ((b - 0.5) / 0.5) : 1
+        let s = progress(at: t)
+        let distanceScale = 1.0 - 0.46 * pow(s, 1.45)
+        let flutterBreath = 0.035 * sin(s * .pi * 3.2) * sin(.pi * s)
         return CGSize(
-            width: (1 + 0.15 * squash) * fadeShrink,
-            height: (1 - 0.15 * squash) * fadeShrink
+            width: distanceScale * (1 + flutterBreath),
+            height: distanceScale * (1 - flutterBreath * 0.7)
         )
     }
 
     func opacity(at t: TimeInterval) -> Double {
         let clamped = max(0, t)
         if clamped >= duration { return 0 }
-        if clamped < impactTime { return 1 }
-        let b = min(1, (clamped - impactTime) / bounceDuration)
-        let fadeStart = 0.46
-        guard b > fadeStart else { return 1 }
-        let k = min(1, (b - fadeStart) / (1 - fadeStart))
-        return max(0, 1 - k * k)
+        let s = progress(at: clamped)
+        let fadeStart = 0.34
+        guard s > fadeStart else { return 1 }
+        let k = min(1, (s - fadeStart) / (1 - fadeStart))
+        let smooth = k * k * (3 - 2 * k)
+        return max(0, 1 - smooth)
     }
 
     static func == (lhs: IconDropFlight, rhs: IconDropFlight) -> Bool {
         lhs.id == rhs.id
+    }
+}
+
+private struct QuitWindBreezeCanvas: View {
+    let drops: [IconDropFlight]
+    let now: Date
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Canvas { context, _ in
+            let ink: Color = scheme == .dark
+                ? Color(red: 0.70, green: 0.90, blue: 1.0)
+                : Color(red: 0.28, green: 0.56, blue: 0.68)
+
+            for drop in drops {
+                let t = now.timeIntervalSince(drop.start)
+                guard t >= 0, t < drop.duration else { continue }
+                let s = drop.progress(at: t)
+                let gustAlpha = sin(.pi * pow(s, 0.78))
+                guard gustAlpha > 0.01 else { continue }
+
+                let lanes: [(offset: Double, delay: Double, width: Double, curlSign: Double)] = [
+                    (-15.0, 0.00, 1.85, -1.0),
+                    (2.5, 0.05, 1.45, 1.0),
+                    (17.5, 0.10, 1.15, 1.0)
+                ]
+
+                for (index, lane) in lanes.enumerated() {
+                    let local = min(1, max(0, (s - lane.delay) / (1 - lane.delay * 0.6)))
+                    guard local > 0.005 else { continue }
+
+                    var ribbon = Path()
+                    let sampleCount = 26
+                    var prev = drop.streamlinePoint(at: -0.16, laneOffset: lane.offset)
+                    ribbon.move(to: prev)
+                    for step in 1...sampleCount {
+                        let u = -0.16 + 1.20 * (Double(step) / Double(sampleCount))
+                        let current = drop.streamlinePoint(at: u, laneOffset: lane.offset)
+                        let mid = CGPoint(x: (prev.x + current.x) * 0.5, y: (prev.y + current.y) * 0.5)
+                        if step == 1 {
+                            ribbon.addLine(to: mid)
+                        } else {
+                            ribbon.addQuadCurve(to: mid, control: prev)
+                        }
+                        prev = current
+                    }
+                    ribbon.addLine(to: prev)
+
+                    // Add a delicate curling eddy loop at the leading end of the primary streamline.
+                    if index < 2 {
+                        let endDir = drop.tangent(at: 0.96)
+                        let endNormal = CGPoint(x: -endDir.y * lane.curlSign, y: endDir.x * lane.curlSign)
+                        let curlTip = CGPoint(
+                            x: prev.x - endDir.x * 11 + endNormal.x * 15,
+                            y: prev.y - endDir.y * 11 + endNormal.y * 15
+                        )
+                        let c1 = CGPoint(
+                            x: prev.x + endDir.x * 22 + endNormal.x * 2,
+                            y: prev.y + endDir.y * 22 + endNormal.y * 2
+                        )
+                        let c2 = CGPoint(
+                            x: prev.x + endDir.x * 16 + endNormal.x * 24,
+                            y: prev.y + endDir.y * 16 + endNormal.y * 24
+                        )
+                        ribbon.addCurve(to: curlTip, control1: c1, control2: c2)
+                    }
+
+                    let head = min(1.0, 0.16 + local * 0.96)
+                    let tail = max(0.0, local * 0.86 - 0.16)
+                    guard head > tail + 0.02 else { continue }
+                    let segment = ribbon.trimmedPath(from: tail, to: head)
+                    let startPt = drop.streamlinePoint(at: -0.16 + 1.20 * tail, laneOffset: lane.offset)
+                    let endPt = drop.streamlinePoint(at: -0.16 + 1.20 * min(1, head), laneOffset: lane.offset)
+                    context.stroke(
+                        segment,
+                        with: .linearGradient(
+                            Gradient(colors: [
+                                ink.opacity(0.02 * gustAlpha),
+                                ink.opacity((index == 0 ? 0.62 : 0.44) * gustAlpha),
+                                ink.opacity(0.16 * gustAlpha)
+                            ]),
+                            startPoint: startPt,
+                            endPoint: endPt
+                        ),
+                        style: StrokeStyle(lineWidth: lane.width, lineCap: .round, lineJoin: .round)
+                    )
+                }
+
+                for leafIndex in 0..<2 {
+                    let uLeaf = min(1.06, -0.06 + s * (leafIndex == 0 ? 1.12 : 0.96) + Double(leafIndex) * 0.04)
+                    guard uLeaf >= -0.04 else { continue }
+                    let laneOffset = leafIndex == 0 ? -12.0 : 14.0
+                    let pos = drop.streamlinePoint(at: uLeaf, laneOffset: laneOffset)
+                    var leafCtx = context
+                    leafCtx.opacity = gustAlpha * 0.85
+                    leafCtx.translateBy(x: pos.x, y: pos.y)
+                    leafCtx.rotate(by: .degrees(t * (leafIndex == 0 ? 175 : -140) + Double(leafIndex) * 55))
+                    var leaf = Path()
+                    leaf.move(to: CGPoint(x: -6.5, y: 0))
+                    leaf.addQuadCurve(to: CGPoint(x: 6.5, y: 0), control: CGPoint(x: 1.5, y: -7.5))
+                    leaf.addQuadCurve(to: CGPoint(x: -6.5, y: 0), control: CGPoint(x: -1.5, y: 7.5))
+                    let leafColor = leafIndex == 0
+                        ? Color(red: 0.43, green: 0.63, blue: 0.40)
+                        : Color(red: 0.76, green: 0.59, blue: 0.27)
+                    leafCtx.fill(leaf, with: .color(leafColor))
+                    var vein = Path()
+                    vein.move(to: CGPoint(x: -5.5, y: 0))
+                    vein.addLine(to: CGPoint(x: 6.0, y: 0))
+                    leafCtx.stroke(vein, with: .color(.white.opacity(0.45)), lineWidth: 0.5)
+                }
+            }
+        }
     }
 }
 
@@ -333,22 +499,31 @@ struct AmbienceView: View {
             if !reduceMotion {
                 if !motion.iconDrops.isEmpty {
                     TimelineView(.animation(minimumInterval: 1.0 / 60)) { timeline in
-                        ForEach(motion.iconDrops) { drop in
-                            let t = timeline.date.timeIntervalSince(drop.start)
-                            let s = drop.scale(at: t)
-                            Image(nsImage: drop.image)
-                                .resizable()
-                                .interpolation(.high)
-                                .frame(width: drop.startFrame.width, height: drop.startFrame.height)
-                                .scaleEffect(x: s.width, y: s.height, anchor: .bottom)
-                                .rotationEffect(.degrees(drop.angle(at: t)))
-                                .opacity(drop.opacity(at: t))
-                                .shadow(color: .black.opacity(0.22 * drop.opacity(at: t)), radius: 4, y: 2)
-                                .position(drop.position(at: t))
-                                .task(id: drop.id) {
-                                    do { try await Task.sleep(nanoseconds: UInt64((drop.duration + 0.08) * 1_000_000_000)) } catch { return }
-                                    motion.removeIconDrop(id: drop.id)
-                                }
+                        ZStack(alignment: .topLeading) {
+                            QuitWindBreezeCanvas(drops: motion.iconDrops, now: timeline.date)
+                            ForEach(motion.iconDrops) { drop in
+                                let t = timeline.date.timeIntervalSince(drop.start)
+                                let s = drop.scale(at: t)
+                                let alpha = drop.opacity(at: t)
+                                Image(nsImage: drop.image)
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .frame(width: drop.startFrame.width, height: drop.startFrame.height)
+                                    .rotation3DEffect(
+                                        .degrees(drop.flutterAngle(at: t)),
+                                        axis: (x: 0.42, y: 0.88, z: 0.15),
+                                        perspective: 0.36
+                                    )
+                                    .scaleEffect(x: s.width, y: s.height, anchor: .center)
+                                    .rotationEffect(.degrees(drop.angle(at: t)))
+                                    .opacity(alpha)
+                                    .shadow(color: .black.opacity(0.18 * alpha), radius: 5, x: drop.horizontalSign * 3, y: 3)
+                                    .position(drop.position(at: t))
+                                    .task(id: drop.id) {
+                                        do { try await Task.sleep(nanoseconds: UInt64((drop.duration + 0.08) * 1_000_000_000)) } catch { return }
+                                        motion.removeIconDrop(id: drop.id)
+                                    }
+                            }
                         }
                     }
                 }
